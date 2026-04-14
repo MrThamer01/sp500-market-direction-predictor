@@ -1,0 +1,31 @@
+# ── Data ──
+TICKER = "^GSPC"
+START_DATE = "2010-01-01"
+END_DATE = None  # None = fetch up to today
+
+# ── Feature Engineering ──
+SHORT_WINDOW = 5
+MEDIUM_WINDOW = 20
+LONG_WINDOW = 50
+RSI_WINDOW = 14
+MACD_FAST = 12
+MACD_SLOW = 26
+MACD_SIGNAL = 9
+BOLLINGER_WINDOW = 20
+BOLLINGER_STD = 2
+
+# ── Target ──
+PREDICTION_HORIZON = 1  # predict 1 day ahead
+
+# ── Model ──
+MAX_ITER = 300
+MAX_DEPTH = 5
+LEARNING_RATE = 0.05
+MIN_SAMPLES_LEAF = 20
+TEST_SIZE = 0.2
+RANDOM_STATE = 42
+
+# Early stopping
+EARLY_STOPPING = True
+VALIDATION_FRACTION = 0.1
+N_ITER_NO_CHANGE = 30

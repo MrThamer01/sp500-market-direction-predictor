@@ -23,13 +23,13 @@ The dashboard will open in your browser. On first launch, it automatically fetch
 ## Project Structure
 
 ```
-sp500-predictor/
+.
 ├── app.py                     # Streamlit web dashboard (entry point)
 ├── config.py                  # All tunable parameters in one place
 ├── requirements.txt           # Python dependencies
+├── runtime.txt                # Python version for Streamlit Community Cloud
 ├── README.md                  # This file
 ├── src/
-│   ├── __init__.py
 │   ├── data_loader.py         # Fetch S&P 500 data via yfinance
 │   ├── feature_engineer.py    # Technical indicator computation
 │   ├── model.py               # Train, evaluate, predict
@@ -41,6 +41,20 @@ sp500-predictor/
 └── report/
     └── methodology_report.md  # Methodology and analysis report
 ```
+
+**Workspace tip:** Open this folder as the Cursor/VS Code workspace root (the folder that contains `app.py` and `.git`). Streamlit’s **Deploy** button looks for a Git repository at the project root; a parent folder without `.git` will show “not connected to GitHub.”
+
+---
+
+## Deploy on Streamlit Community Cloud
+
+1. Push this repo to GitHub (from this project root): `git push origin master` (or `main` if you rename the branch).
+2. Sign in at [Streamlit Community Cloud](https://share.streamlit.io/) with GitHub and authorize the app if prompted.
+3. **New app** → pick the GitHub repo `MrThamer01/sp500-market-direction-predictor` (or your fork).
+4. **Main file path:** `app.py` · **Branch:** `master` (or `main`).
+5. Deploy. The service installs dependencies from `requirements.txt` and runs `streamlit run app.py`.
+
+No API keys are required for the default Yahoo Finance data source. Do not commit secrets; use Streamlit **Secrets** only if you add private credentials later.
 
 ---
 

@@ -14,8 +14,8 @@ venv/
 # Generated model artifacts
 models/
 
-# Streamlit local config
-.streamlit/
+# Streamlit secrets (never commit)
+.streamlit/secrets.toml
 
 # Jupyter checkpoints
 .ipynb_checkpoints/

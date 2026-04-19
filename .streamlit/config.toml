@@ -1,0 +1,3 @@
+# Safe to commit — no secrets. For local + Streamlit Community Cloud.
+[browser]
+gatherUsageStats = false

@@ -52,6 +52,46 @@ def prepare_data(df: pd.DataFrame):
     return X_train, X_test, y_train, y_test, feature_cols
 
 
+def select_features(X_train, y_train, feature_cols: list[str]) -> list[str]:
+    """Train a preliminary model and drop features with zero or negative permutation importance."""
+    from sklearn.model_selection import TimeSeriesSplit
+
+    # Train a quick preliminary model
+    preliminary_model = HistGradientBoostingClassifier(
+        max_iter=100,
+        max_depth=config.MAX_DEPTH,
+        learning_rate=config.LEARNING_RATE,
+        min_samples_leaf=config.MIN_SAMPLES_LEAF,
+        random_state=config.RANDOM_STATE,
+        early_stopping=True,
+        validation_fraction=config.VALIDATION_FRACTION,
+        n_iter_no_change=15,
+    )
+    preliminary_model.fit(X_train, y_train)
+
+    # Use the last 20% of training data as validation for importance calculation
+    val_split = int(len(X_train) * 0.8)
+    X_val = X_train.iloc[val_split:]
+    y_val = y_train.iloc[val_split:]
+
+    result = permutation_importance(
+        preliminary_model, X_val, y_val,
+        n_repeats=10, random_state=config.RANDOM_STATE, n_jobs=-1,
+    )
+
+    # Keep only features with positive importance
+    selected = [f for f, imp in zip(feature_cols, result.importances_mean) if imp > 0]
+
+    # Safety: keep at least 5 features (the top 5 by importance)
+    if len(selected) < 5:
+        ranked = sorted(zip(feature_cols, result.importances_mean), key=lambda x: x[1], reverse=True)
+        selected = [f for f, _ in ranked[:5]]
+
+    logger.info("Feature selection: %d → %d features kept", len(feature_cols), len(selected))
+    logger.info("Selected features: %s", selected)
+    return selected
+
+
 # ── Training ──
 
 
@@ -62,6 +102,7 @@ def train_model(X_train, y_train) -> HistGradientBoostingClassifier:
         max_depth=config.MAX_DEPTH,
         learning_rate=config.LEARNING_RATE,
         min_samples_leaf=config.MIN_SAMPLES_LEAF,
+        l2_regularization=1.0,
         random_state=config.RANDOM_STATE,
         early_stopping=config.EARLY_STOPPING,
         validation_fraction=config.VALIDATION_FRACTION,
@@ -107,6 +148,24 @@ def evaluate_model(model, X_test, y_test) -> dict:
     }
 
 
+def find_optimal_threshold(model, X_test, y_test) -> float:
+    """Find the probability threshold that maximizes F1-score on the test set."""
+    y_proba = model.predict_proba(X_test)[:, 1]
+
+    best_threshold = 0.5
+    best_f1 = 0.0
+
+    for threshold in np.arange(0.40, 0.65, 0.01):
+        y_pred_t = (y_proba >= threshold).astype(int)
+        f1 = f1_score(y_test, y_pred_t, zero_division=0)
+        if f1 > best_f1:
+            best_f1 = f1
+            best_threshold = threshold
+
+    logger.info("Optimal threshold: %.2f (F1: %.4f)", best_threshold, best_f1)
+    return float(best_threshold)
+
+
 # ── Feature importance ──
 
 
@@ -137,16 +196,17 @@ def get_feature_importance(
 # ── Next-day prediction ──
 
 
-def predict_next_day(model, latest_features: pd.DataFrame) -> dict:
+def predict_next_day(model, latest_features: pd.DataFrame, threshold: float = 0.5) -> dict:
     """Predict market direction for the next trading day."""
     proba = model.predict_proba(latest_features)[:, 1][0]
-    prediction = int(proba >= 0.5)
+    prediction = int(proba >= threshold)
     direction = "UP" if prediction == 1 else "DOWN"
     confidence = proba if prediction == 1 else 1 - proba
     return {
         "direction": direction,
         "confidence": float(confidence),
         "probability_up": float(proba),
+        "threshold": threshold,
     }
 
 

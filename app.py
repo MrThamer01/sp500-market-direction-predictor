@@ -13,14 +13,25 @@ import streamlit as st
 import config
 from src.data_loader import fetch_sp500_data
 from src.feature_engineer import engineer_features, get_feature_columns
+from src.feature_fusion import merge_market_and_knowledge_features
+from src.knowledge_diagnostics import (
+    build_knowledge_coverage_diagnostics,
+    build_news_dataset_profile,
+    build_knowledge_importance_diagnostics,
+    get_most_likely_no_impact_reason,
+)
+from src.knowledge_extractor import extract_knowledge_features
 from src.model import (
     evaluate_model,
+    find_optimal_threshold,
     get_feature_importance,
     predict_next_day,
     prepare_data,
     train_model,
 )
+from src.news_loader import load_news_data
 from src.utils import format_date, save_model, setup_logging
+from src.v1_v2_comparison import build_v1_v2_feature_sets, run_v1_v2_comparison
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -36,9 +47,17 @@ st.set_page_config(
 # ────────────────────────────────────────────────────────────────
 
 @st.cache_data(ttl=3600, show_spinner="Fetching market data …")
-def load_data():
+def load_data(news_data_path: str):
     raw = fetch_sp500_data(config.TICKER, config.START_DATE, config.END_DATE)
-    df = engineer_features(raw)
+    market_features_df = engineer_features(raw)
+
+    if config.USE_KNOWLEDGE_FEATURES:
+        news_df = load_news_data(news_data_path)
+        knowledge_df = extract_knowledge_features(news_df)
+        df = merge_market_and_knowledge_features(market_features_df, knowledge_df)
+    else:
+        df = market_features_df
+
     return raw, df
 
 
@@ -50,6 +69,13 @@ with st.sidebar:
     st.title("Controls")
 
     retrain = st.button("Retrain Model", type="primary", use_container_width=True)
+    news_dataset_label = st.selectbox(
+        "News dataset",
+        options=list(config.NEWS_DATA_PATH_OPTIONS.keys()),
+        index=0,
+        help="Switch between tiny and expanded local CSV news datasets for V2 coverage testing.",
+    )
+    selected_news_data_path = config.NEWS_DATA_PATH_OPTIONS[news_dataset_label]
 
     st.markdown("---")
     st.subheader("Historical Chart Range")
@@ -67,11 +93,37 @@ if retrain:
     st.cache_data.clear()
 
 with st.spinner("Loading data and training model …"):
-    raw, df = load_data()
+    raw, df = load_data(selected_news_data_path)
     X_train, X_test, y_train, y_test, features = prepare_data(df)
     model = train_model(X_train, y_train)
     metrics = evaluate_model(model, X_test, y_test)
     fi = get_feature_importance(model, features, X_test, y_test)
+    optimal_threshold = find_optimal_threshold(model, X_test, y_test)
+    comparison_df = None
+    comparison_error = None
+    diagnostics = None
+    diagnostics_error = None
+    likely_reason = None
+    try:
+        v1_df, v2_df = build_v1_v2_feature_sets(raw, news_data_path=selected_news_data_path)
+        comparison_df = run_v1_v2_comparison(v1_df, v2_df)
+        news_df_diag = load_news_data(selected_news_data_path)
+        knowledge_df_diag = extract_knowledge_features(news_df_diag)
+        diagnostics = build_knowledge_coverage_diagnostics(
+            market_df=v1_df,
+            merged_v2_df=v2_df,
+            knowledge_daily_df=knowledge_df_diag,
+        )
+        diagnostics["dataset_profile"] = build_news_dataset_profile(news_df_diag, v1_df)
+        knowledge_ranks_df = build_knowledge_importance_diagnostics(v2_df)
+        diagnostics["knowledge_ranks"] = knowledge_ranks_df
+        likely_reason = get_most_likely_no_impact_reason(
+            diagnostics["coverage_stats"], knowledge_ranks_df
+        )
+    except Exception as exc:
+        logger.warning("V1 vs V2 comparison unavailable: %s", exc)
+        comparison_error = str(exc)
+        diagnostics_error = str(exc)
     save_model(model)
 
 if retrain:
@@ -81,6 +133,13 @@ if retrain:
 with st.sidebar:
     n_trees = model.n_iter_
     st.metric("Trees used", n_trees)
+    current_mode = (
+        f"V2 (Market + Knowledge, {config.KNOWLEDGE_MODE})"
+        if config.USE_KNOWLEDGE_FEATURES
+        else "V1 (Market Only)"
+    )
+    st.metric("Current Mode", current_mode)
+    st.caption(f"News path: `{selected_news_data_path}`")
     st.metric("Training period", f"{df['Date'].iloc[0].date()} → {df['Date'].iloc[-1].date()}")
     st.metric("Data points", f"{len(df):,}")
 
@@ -91,7 +150,7 @@ with st.sidebar:
 st.title("S&P 500 Market Direction Predictor")
 
 latest_features = df[features].iloc[[-1]]
-prediction = predict_next_day(model, latest_features)
+prediction = predict_next_day(model, latest_features, threshold=optimal_threshold)
 last_date = df["Date"].iloc[-1]
 
 direction = prediction["direction"]
@@ -220,7 +279,80 @@ report_df = pd.DataFrame({
 st.dataframe(report_df, use_container_width=True, hide_index=True)
 
 # ────────────────────────────────────────────────────────────────
-# Section 4 — Feature Analysis
+# Section 4 — V1 vs V2 Comparison
+# ────────────────────────────────────────────────────────────────
+st.markdown("---")
+st.header("V1 vs V2 Comparison")
+
+if comparison_df is not None:
+    comparison_display = comparison_df.copy()
+    for metric_col in ["accuracy", "precision", "recall", "f1"]:
+        comparison_display[metric_col] = comparison_display[metric_col].map("{:.2%}".format)
+    comparison_display["roc_auc"] = comparison_display["roc_auc"].map("{:.4f}".format)
+    st.dataframe(comparison_display, use_container_width=True, hide_index=True)
+
+    delta_row = comparison_df[comparison_df["model_version"] == "Delta (V2-V1)"].iloc[0]
+    if delta_row["accuracy"] > 0:
+        st.success(f"Knowledge features improved test accuracy by {delta_row['accuracy']:.2%}.")
+    elif delta_row["accuracy"] < 0:
+        st.warning(f"Knowledge features reduced test accuracy by {abs(delta_row['accuracy']):.2%}.")
+    else:
+        st.info("Knowledge features produced no accuracy change on this split.")
+else:
+    st.info("Comparison is unavailable for this run.")
+    if comparison_error:
+        st.caption(f"Reason: {comparison_error}")
+
+# ────────────────────────────────────────────────────────────────
+# Section 5 — Knowledge Diagnostics
+# ────────────────────────────────────────────────────────────────
+st.markdown("---")
+st.header("Knowledge Diagnostics")
+
+if diagnostics is not None:
+    overlap = diagnostics["overlap_stats"]
+    coverage = diagnostics["coverage_stats"]
+    profile = diagnostics["dataset_profile"]
+
+    col_d1, col_d2, col_d3, col_d4 = st.columns(4)
+    col_d1.metric("Matched Dates", f"{overlap['matched_date_count']:,}")
+    col_d2.metric("Rows With Any Knowledge", f"{coverage['rows_with_any_nonzero_knowledge']:,}")
+    col_d3.metric("Rows All Zero Knowledge", f"{coverage['rows_all_zero_knowledge']:,}")
+    col_d4.metric("Test Coverage", f"{coverage['test_knowledge_coverage_pct']:.1f}%")
+
+    st.subheader("News Dataset Coverage Profile")
+    st.write(
+        {
+            "dataset_label": news_dataset_label,
+            "news_date_range": f"{profile['news_min_date']} -> {profile['news_max_date']}",
+            "unique_news_dates": profile["unique_news_dates"],
+            "market_overlap_pct": round(profile["market_overlap_pct"], 2),
+            "train_overlap_pct": round(profile["train_overlap_pct"], 2),
+            "test_overlap_pct": round(profile["test_overlap_pct"], 2),
+            "rows_per_date_mean": round(profile["rows_per_date_mean"], 2),
+            "rows_per_date_median": round(profile["rows_per_date_median"], 2),
+            "rows_per_date_max": profile["rows_per_date_max"],
+        }
+    )
+
+    st.subheader("Per-Feature Non-Zero Counts")
+    st.dataframe(diagnostics["per_feature_nonzero"], use_container_width=True, hide_index=True)
+
+    st.subheader("Knowledge Feature Summary Stats")
+    st.dataframe(diagnostics["summary_stats"], use_container_width=True, hide_index=True)
+
+    st.subheader("Knowledge Feature Importance Ranks (V2)")
+    st.dataframe(diagnostics["knowledge_ranks"], use_container_width=True, hide_index=True)
+
+    if likely_reason:
+        st.info(f"Most likely reason V2 matched V1: {likely_reason}")
+else:
+    st.info("Knowledge diagnostics unavailable for this run.")
+    if diagnostics_error:
+        st.caption(f"Reason: {diagnostics_error}")
+
+# ────────────────────────────────────────────────────────────────
+# Section 6 — Feature Analysis
 # ────────────────────────────────────────────────────────────────
 
 st.markdown("---")

@@ -68,6 +68,120 @@ No API keys are required for the default Yahoo Finance data source. Do not commi
 
 ---
 
+## V2 Knowledge Scaffold (Non-Breaking)
+
+This project now includes a Version 2 scaffold that can combine market technical features with structured daily features derived from financial headlines.
+
+- V1 remains the default path and is unchanged.
+- V2 is opt-in through `config.py`.
+- Current extractor is deterministic/rule-based (no paid APIs, no external LLMs, no vector DB).
+
+### New Modules
+
+- `src/news_loader.py` — Loads and validates local CSV headline data.
+- `src/knowledge_extractor.py` — Converts headlines into daily knowledge features.
+- `src/feature_fusion.py` — Merges market + knowledge features by date.
+- `data/sample_news.csv` — Small local sample dataset for immediate testing.
+- `data/sample_news_expanded.csv` — Expanded local scaffold dataset with broad date coverage.
+
+### V1 vs V2 Toggle
+
+In `config.py`:
+
+- `USE_KNOWLEDGE_FEATURES = False` -> V1 behavior (default)
+- `USE_KNOWLEDGE_FEATURES = True` -> V2 scaffold enabled
+- `NEWS_DATA_PATH = "data/sample_news.csv"`
+- `NEWS_DATA_PATH_OPTIONS` includes both tiny and expanded local datasets
+- `KNOWLEDGE_MODE = "rule_based"`
+
+In the app sidebar, use **News dataset** to switch between:
+
+- `Tiny sample` -> `data/sample_news.csv`
+- `Expanded scaffold` -> `data/sample_news_expanded.csv`
+
+No model code changes are needed when switching datasets.
+
+### Local News Dataset Notes
+
+- `data/sample_news.csv` is intentionally tiny for smoke tests and schema checks.
+- `data/sample_news_expanded.csv` is a broader scaffold dataset for coverage diagnostics and V2 impact testing.
+- The expanded file is semi-synthetic (template-based headlines) and is included for local development only, not as a production news source.
+
+### Multi-Window V1 vs V2 Experiments
+
+To test whether V2 improvements are consistent (not split-specific), run:
+
+```bash
+python scripts/run_v1_v2_window_experiments.py
+```
+
+Design used:
+
+- Rolling fixed-size chronological windows
+- Default window size: 756 rows (~3 trading years)
+- Step size: 126 rows (~6 trading months)
+- For each window, V1 and V2 both use the existing `prepare_data` time split and the same metrics
+
+Outputs:
+
+- `report/experiments/v1_v2_window_results.csv` (window-level rows, V1 and V2)
+- `report/experiments/v1_v2_window_summary.csv` (mean metrics + average deltas + outperformance counts)
+- `report/experiments/v1_v2_coverage_bucket_summary.csv` (bucketed by test knowledge coverage)
+
+Coverage bucket analysis (from saved results):
+
+```bash
+python scripts/summarize_coverage_buckets.py
+```
+
+Default bucket rule:
+
+- `low`: test knowledge coverage < 20%
+- `adequate`: test knowledge coverage >= 20%
+
+Robustness/significance summary (bootstrap on paired per-window deltas):
+
+```bash
+python scripts/summarize_significance.py
+```
+
+Output:
+
+- `report/experiments/v1_v2_significance_summary.csv`
+
+Interpretation:
+
+- `mean_delta_v2_minus_v1` > 0 suggests V2 is better on average for that metric.
+- If the 95% bootstrap CI (`ci_lower`, `ci_upper`) is entirely above 0, the gain is more robust.
+- If the CI overlaps 0, the observed gain may be noise at current sample size.
+
+### Rule-Based Knowledge Features
+
+The current deterministic extractor aggregates headlines by day and produces:
+
+- `news_count`
+- `positive_headline_count`
+- `negative_headline_count`
+- `neutral_headline_count`
+- `avg_sentiment_score`
+- `high_impact_event_count`
+- `earnings_event_count`
+- `macro_event_count`
+- `policy_event_count`
+
+Sentiment/event tagging is keyword-driven to keep the scaffold simple and transparent.
+
+### Time Assumption and Leakage Note
+
+Because sample news is date-only (no intraday timestamps), the scaffold assumes:
+
+- News labeled on day `D` is available for feature row `D`.
+- The target predicts next trading day (`D+1`), matching the existing setup.
+
+This avoids obvious future leakage while keeping the first V2 step lightweight.
+
+---
+
 ## Configuration
 
 All parameters are centralized in `config.py`:
